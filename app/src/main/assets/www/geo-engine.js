@@ -21,6 +21,9 @@
   var JUNCTION_HYSTERESIS_M = 12.0;
   var BRIDGE_OVERLAP_THRESHOLD_M = 24.0;
   var BBOX_PAD_DEG = 0.0025;
+  var NAMBIGIRWA_SPLIT_MIN_M = 21250.0;
+  var NAMBIGIRWA_SPLIT_MAX_M = 23300.0;
+  var TAPER_PASSIVE_IDS = { busega_zk: true, busega_yk: true };
 
   function pad3(n) {
     var s = String(n);
@@ -189,6 +192,8 @@
     var candidates = [];
     for (var i = 0; i < alignments.length; i++) {
       var a = alignments[i];
+      // Keep Busega ZK/YK taper edges passive in auto mode so mainline always wins K0+000..K0+400
+      if (lockMode === "auto" && TAPER_PASSIVE_IDS[a.id]) continue;
       if (
         a.id === lockMode ||
         a.id === previousAlignmentId ||
@@ -235,7 +240,7 @@
     var proj = chosen.proj;
     var offAlignment = proj.distanceM > offThreshold;
 
-    // Plain Ugandan site wording: "To Entebbe" / "To Busega" / "Center"
+    // Plain Ugandan site wording: "To Entebbe" / "To Busega" / "To Munyonyo" / "To Kajjansi" / "Center"
     var sideCode = "MEDIAN";
     var plainBound = null;
     if (!offAlignment) {
@@ -243,12 +248,27 @@
         sideCode = "RHS";
         plainBound = "To Busega";
       } else if (alignment.id === "mainline") {
-        if (proj.signedOffsetM > medianHalfWidth) {
+        // Nambigirwa split (K20+266 ~ K24+084): mainline IS the separate Entebbe-bound carriageway
+        if (proj.chainage >= NAMBIGIRWA_SPLIT_MIN_M && proj.chainage <= NAMBIGIRWA_SPLIT_MAX_M) {
+          sideCode = "LHS";
+          plainBound = "To Entebbe";
+        } else if (proj.signedOffsetM > medianHalfWidth) {
           sideCode = "LHS";
           plainBound = "To Entebbe";
         } else if (proj.signedOffsetM < -medianHalfWidth) {
           sideCode = "RHS";
           plainBound = "To Busega";
+        } else {
+          sideCode = "MEDIAN";
+          plainBound = "Center";
+        }
+      } else if (alignment.id === "lk_spur") {
+        if (proj.signedOffsetM > medianHalfWidth) {
+          sideCode = "LHS";
+          plainBound = "To Munyonyo";
+        } else if (proj.signedOffsetM < -medianHalfWidth) {
+          sideCode = "RHS";
+          plainBound = "To Kajjansi";
         } else {
           sideCode = "MEDIAN";
           plainBound = "Center";
@@ -261,6 +281,7 @@
       for (var p = 0; p < projections.length; p++) {
         var item = projections[p];
         if (item.alignment.id === alignment.id) continue;
+        if (TAPER_PASSIVE_IDS[item.alignment.id]) continue;
         if (item.proj.distanceM <= BRIDGE_OVERLAP_THRESHOLD_M) {
           nearbyAlternatives.push({
             alignmentId: item.alignment.id,

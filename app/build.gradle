@@ -8,8 +8,8 @@ android {
         applicationId 'ug.kee.chainage'
         minSdk 24
         targetSdk 34
-        versionCode 7
-        versionName '7.0'
+        versionCode 8
+        versionName '8.0'
     }
 
     // Keep pre-optimized JPEGs uncompressed in APK so budget phones mmap tiles with zero CPU lag

@@ -101,9 +101,18 @@
         </div>
       </div>
 
-      <div class="sheet-block btn-row">
-        <button type="button" id="fitBtn" class="pill-btn">Full Road</button>
-        <button type="button" id="toggleSimBtn" class="pill-btn">Desk Test</button>
+      <div class="sheet-block">
+        <div class="sheet-label">Overbridges &amp; Underpasses (36)</div>
+        <div class="sim-row" style="margin-bottom:6px;">
+          <select id="structJumpSelect" aria-label="Jump to overbridge or underpass">
+            <option value="">Jump to Overbridge / Underpass…</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="toggleStructsBtn" class="pill-btn primary">Structures: ON</button>
+          <button type="button" id="fitBtn" class="pill-btn">Full Road</button>
+          <button type="button" id="toggleSimBtn" class="pill-btn">Desk Test</button>
+        </div>
       </div>
     </section>
 
@@ -135,6 +144,7 @@
   <script src="./vendor/leaflet.js"></script>
   <script src="./vendor/leaflet-rotate.js"></script>
   <script src="./alignment-data.js"></script>
+  <script src="./structures-data.js"></script>
   <script src="./geo-engine.js"></script>
   <script src="./earth-app.js"></script>
 </body>

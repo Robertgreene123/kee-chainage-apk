@@ -25,6 +25,10 @@ html, body {
   height: 100%;
   background: #0B1220;
   z-index: 1;
+  touch-action: none;
+}
+.leaflet-container {
+  touch-action: none;
 }
 
 .leaflet-control-attribution {
@@ -301,6 +305,10 @@ html, body {
   z-index: 460;
   display: flex;
   flex-direction: column;
+  transition: bottom 0.18s ease;
+}
+body.sim-open .fab-stack {
+  bottom: 224px;
 }
 
 .fab-circle {
@@ -670,6 +678,54 @@ html, body {
   font-size: 13px;
   margin-top: 4px;
   color: #E2E8F0;
+}
+
+/* Overbridge (OB) & Underpass (UP) Interactive Markers */
+.struct-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.8px solid #FFFFFF;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.85);
+}
+.struct-dot.ob {
+  background: #D97706;
+}
+.struct-dot.up {
+  background: #0891B2;
+}
+
+.struct-pill {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-family: monospace;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1.15;
+  color: #FFFFFF;
+  white-space: nowrap;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.78);
+  transform: translate(-50%, -50%);
+}
+.struct-pill.ob {
+  background: #B45309;
+  border: 1.5px solid #FDE68A;
+}
+.struct-pill.up {
+  background: #0E7490;
+  border: 1.5px solid #A5F3FC;
+}
+.struct-pill-kind {
+  display: inline-block;
+  padding: 0 3px;
+  margin-right: 4px;
+  border-radius: 3px;
+  background: rgba(11, 18, 32, 0.45);
+  font-size: 9px;
+  letter-spacing: 0.03em;
 }
 
 .hidden {

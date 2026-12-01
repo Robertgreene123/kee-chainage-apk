@@ -2,11 +2,12 @@
   "use strict";
 
   var ALIGNMENTS = KEE_ALIGNMENT_DATA.alignments;
+  var STRUCTURES = typeof KEE_STRUCTURES_DATA !== "undefined" ? KEE_STRUCTURES_DATA : [];
   var Geo = window.KEEGeo;
 
   var WEAK_GPS_THRESHOLD_M = 30;
+  var STALE_GPS_MS = 15000;
   var MANUAL_BRIDGE_RELEASE_M = 38;
-  var AUTO_RESUME_FOLLOW_MS = 10000;
   var LOCAL_TILE_URL = "./tiles/{z}/{y}/{x}.jpg";
   var TRANSPARENT_TILE =
     "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -22,12 +23,13 @@
     manualBridgeLockId: null,
     activeAlignmentId: "mainline",
     followGps: true,
+    hasInitialLock: false,
     headingUp: true,
+    showStructures: true,
     smoothedHeadingDeg: null,
     prevTrackPt: null,
-    autoResumeTimer: null,
-    dragStartPt: null,
     lastFix: null,
+    lastGpsArrivalMs: 0,
     lastResolved: null,
     lastStatusCode: null,
     simActive: false,
@@ -36,7 +38,8 @@
     simCh: 11720,
     simOffset: 0,
     copyTimer: null,
-    photoToastTimer: null
+    photoToastTimer: null,
+    labelRefreshTimer: null
   };
 
   var el = {
@@ -66,6 +69,8 @@
     setupSheet: document.getElementById("setupSheet"),
     closeSetupBtn: document.getElementById("closeSetupBtn"),
     jumpBtns: Array.prototype.slice.call(document.querySelectorAll("[data-jump]")),
+    structJumpSelect: document.getElementById("structJumpSelect"),
+    toggleStructsBtn: document.getElementById("toggleStructsBtn"),
     fitBtn: document.getElementById("fitBtn"),
     toggleSimBtn: document.getElementById("toggleSimBtn"),
     simDrawer: document.getElementById("simDrawer"),
@@ -128,6 +133,7 @@
   }).addTo(map);
 
   var isProgrammaticRotate = false;
+  var isProgrammaticMove = false;
 
   function setMapBearingSafe(deg) {
     if (!map.setBearing) return;
@@ -137,10 +143,22 @@
     updateCompassNeedle();
   }
 
-  // Sync rotating compass needle whenever map rotates (two-finger twist or auto heading-up)
   function updateCompassNeedle() {
     var b = map.getBearing ? map.getBearing() : 0;
     el.compassSvg.style.transform = "rotate(" + b.toFixed(1) + "deg)";
+  }
+
+  function pauseFollow() {
+    if (state.followGps) {
+      state.followGps = false;
+      el.followBtn.classList.remove("active");
+    }
+  }
+
+  function setNorthUpManual() {
+    state.headingUp = false;
+    el.compassBtn.classList.remove("active");
+    setMapBearingSafe(0);
   }
 
   map.on("rotate", function () {
@@ -152,40 +170,22 @@
     }
   });
 
-  // Smart Auto-Follow: ignore tiny accidental thumb touches or pinch-zoom; auto-resume after 10s
-  function scheduleAutoResumeFollow() {
-    if (state.autoResumeTimer) clearTimeout(state.autoResumeTimer);
-    if (!state.lastFix) return;
-    state.autoResumeTimer = setTimeout(function () {
-      if (!state.followGps && state.lastFix && el.setupSheet.classList.contains("hidden")) {
-        state.followGps = true;
-        el.followBtn.classList.add("active");
-        centerOnLiveFix(state.lastFix.lat, state.lastFix.lon);
-      }
-    }, AUTO_RESUME_FOLLOW_MS);
-  }
-
+  // Free pan & zoom (Google Maps style): ANY manual drag or pinch-zoom immediately pauses auto-follow
+  // with NO 10-second forced snap-back. Tap Follow (◎) whenever YOU want to recenter.
   map.on("dragstart", function () {
-    state.dragStartPt = map.latLngToContainerPoint(map.getCenter());
-  });
-
-  map.on("dragend", function () {
-    if (!state.dragStartPt) return;
-    var endPt = map.latLngToContainerPoint(map.getCenter());
-    var movedPx = Math.sqrt(
-      Math.pow(endPt.x - state.dragStartPt.x, 2) + Math.pow(endPt.y - state.dragStartPt.y, 2)
-    );
-    state.dragStartPt = null;
-    if (movedPx > 45) {
-      state.followGps = false;
-      el.followBtn.classList.remove("active");
-      scheduleAutoResumeFollow();
+    if (!isProgrammaticMove) {
+      pauseFollow();
     }
   });
 
-  // If user manually twists map with two fingers, pause auto Heading-Up until they tap compass
+  map.on("zoomstart", function () {
+    if (!isProgrammaticMove) {
+      pauseFollow();
+    }
+  });
+
   map.on("rotateend", function () {
-    refreshStationLabels();
+    scheduleRefreshLabels(40);
   });
 
   // --- Draw All 32 Color-Coded As-Built Alignments ---
@@ -207,8 +207,9 @@
       allLatLngs.push(ll);
     }
     var isSpine = align.kind === "spine";
+    var isTaper = align.id === "busega_zk" || align.id === "busega_yk";
 
-    if (!isSpine) {
+    if (!isSpine && !isTaper) {
       L.polyline(latlngs, {
         color: align.color,
         weight: 10,
@@ -218,36 +219,75 @@
       }).addTo(map);
     }
 
-    L.polyline(latlngs, {
-      color: "#0B1220",
-      weight: isSpine ? 7.5 : 5.5,
-      opacity: 0.88,
-      lineCap: "round",
-      interactive: false
-    }).addTo(map);
+    if (!isTaper) {
+      L.polyline(latlngs, {
+        color: "#0B1220",
+        weight: isSpine ? 7.5 : 5.5,
+        opacity: 0.88,
+        lineCap: "round",
+        interactive: false
+      }).addTo(map);
+    }
 
     L.polyline(latlngs, {
       color: align.color,
-      weight: isSpine ? 3.8 : 3.0,
-      opacity: 0.98,
+      weight: isSpine ? 3.8 : isTaper ? 2.0 : 3.0,
+      opacity: isTaper ? 0.72 : 0.98,
+      dashArray: isTaper ? "5, 6" : null,
       lineCap: "round",
       interactive: false
     }).addTo(map);
   }
 
   var corridorBounds = L.latLngBounds(allLatLngs);
+  isProgrammaticMove = true;
   map.fitBounds(corridorBounds, { paddingTopLeft: [20, 140], paddingBottomRight: [20, 60] });
+  isProgrammaticMove = false;
 
-  // --- Decluttered Style 1 Labels (All 50 m Shown, Always Upright at Every Rotation) ---
+  // --- Structure Popup Builder (18 Overbridges & 18 Underpasses) ---
+  function buildStructurePopupHtml(s) {
+    var isOb = s.kind === "overbridge";
+    var badgeBg = isOb ? "#B45309" : "#0E7490";
+    var badgeTxt = isOb ? "OVERBRIDGE" : "UNDERPASS";
+    var accent = isOb ? "#FBBF24" : "#22D3EE";
+
+    var distLine = "";
+    if (state.lastFix) {
+      var step = Geo.bearingBetween(state.lastFix.lat, state.lastFix.lon, s.lat, s.lon);
+      distLine = '<div class="popup-line">Distance from you: <b>' + Geo.formatDistance(step.distanceM) + "</b></div>";
+    }
+
+    return (
+      '<div class="popup-head">' +
+      '<span class="popup-badge" style="background:' + badgeBg + '">' + badgeTxt + "</span>" +
+      "<span>" + s.title + "</span>" +
+      "</div>" +
+      '<div class="popup-ch" style="color:' + accent + '">' + s.label + "</div>" +
+      (s.size ? '<div class="popup-line">Opening: <b>' + s.size + "</b></div>" : "") +
+      (s.note && s.note !== "Mainline" ? '<div class="popup-line">' + s.note + "</div>" : "") +
+      distLine
+    );
+  }
+
+  function openStructurePopup(s) {
+    L.popup({ closeButton: true, offset: [0, -8] })
+      .setLatLng([s.lat, s.lon])
+      .setContent(buildStructurePopupHtml(s))
+      .openOn(map);
+  }
+
+  // --- Decluttered Style 1 Labels + 36 Overbridges & Underpasses ---
   var labelsLayer = L.layerGroup().addTo(map);
+  var structuresLayer = L.layerGroup().addTo(map);
 
   function refreshStationLabels() {
     labelsLayer.clearLayers();
+    structuresLayer.clearLayers();
     var z = map.getZoom();
     var viewBounds = map.getBounds().pad(0.18);
     var placedBoxes = [];
 
-    function tryPlace(lat, lon, halfW, halfH, html, zOffset, pxOffX, pxOffY) {
+    function tryPlace(lat, lon, halfW, halfH, html, zOffset, pxOffX, pxOffY, layerTarget, interactiveStruct) {
       var pt = map.latLngToContainerPoint([lat, lon]);
       var tx = pt.x + (pxOffX || 0);
       var ty = pt.y + (pxOffY || 0);
@@ -260,7 +300,17 @@
       placedBoxes.push({ x: tx, y: ty, w: halfW, h: halfH });
       var targetLL = pxOffX || pxOffY ? map.containerPointToLatLng([tx, ty]) : [lat, lon];
       var icon = L.divIcon({ className: "", html: html, iconSize: [0, 0] });
-      L.marker(targetLL, { icon: icon, interactive: false, zIndexOffset: zOffset || 0 }).addTo(labelsLayer);
+      var mk = L.marker(targetLL, {
+        icon: icon,
+        interactive: !!interactiveStruct,
+        zIndexOffset: zOffset || 0
+      }).addTo(layerTarget || labelsLayer);
+      if (interactiveStruct) {
+        mk.on("click", function (ev) {
+          L.DomEvent.stopPropagation(ev);
+          openStructurePopup(interactiveStruct);
+        });
+      }
       return true;
     }
 
@@ -275,16 +325,77 @@
           34,
           11,
           '<div class="interchange-badge">' + info.label + "</div>",
-          220
+          260
         );
       }
     }
 
-    // 2) Ramp & LK identity badges + Start ● (AK0+000) & End ■ (AK0+545) markers
+    // 2) Overbridges & Underpasses (36 verified structures, interactive!)
+    if (state.showStructures && STRUCTURES.length > 0) {
+      for (var si = 0; si < STRUCTURES.length; si++) {
+        var st = STRUCTURES[si];
+        if (!viewBounds.contains([st.lat, st.lon])) continue;
+        var isOb = st.kind === "overbridge";
+        var cls = isOb ? "ob" : "up";
+        var kindTag = isOb ? "OB" : "UP";
+
+        // Always place crisp clickable pin dot directly on exact as-built location
+        var dotMk = L.marker([st.lat, st.lon], {
+          icon: L.divIcon({
+            className: "",
+            html: '<div class="struct-dot ' + cls + '"></div>',
+            iconSize: [10, 10],
+            iconAnchor: [5, 5]
+          }),
+          interactive: true,
+          zIndexOffset: 310
+        }).addTo(structuresLayer);
+        (function (structRef) {
+          dotMk.on("click", function (ev) {
+            L.DomEvent.stopPropagation(ev);
+            openStructurePopup(structRef);
+          });
+        })(st);
+
+        // At z >= 14 show compact pill beside the road so it never buries mainline ticks
+        if (z >= 14) {
+          var shortNum = st.label.replace(/^Kajjansi\s+/, "").replace(/^K/, "");
+          var pillHtml =
+            z >= 15
+              ? '<div class="struct-pill ' + cls + '"><span class="struct-pill-kind">' + kindTag + "</span>" + shortNum + "</div>"
+              : '<div class="struct-pill ' + cls + '">' + kindTag + "</div>";
+          var halfW = z >= 15 ? 32 : 14;
+          var offsets = isOb
+            ? [[42, -12], [-42, -12], [42, 14], [-42, 14]]
+            : [[-42, 12], [42, 12], [-42, -14], [42, -14]];
+          for (var oi = 0; oi < offsets.length; oi++) {
+            if (
+              tryPlace(
+                st.lat,
+                st.lon,
+                halfW,
+                10,
+                pillHtml,
+                320,
+                offsets[oi][0],
+                offsets[oi][1],
+                structuresLayer,
+                st
+              )
+            ) {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 3) Ramp & LK identity badges + Start ● (AK0+000) & End ■ (AK0+545) markers
     if (z >= 15) {
       for (var r = 0; r < ALIGNMENTS.length; r++) {
         var ra = ALIGNMENTS[r];
         if (ra.kind === "spine" && ra.id !== "lk_spur") continue;
+        if (ra.id === "busega_zk" || ra.id === "busega_yk") continue;
         if (
           ra.bbox.maxLat < viewBounds.getSouth() ||
           ra.bbox.minLat > viewBounds.getNorth() ||
@@ -294,7 +405,6 @@
           continue;
         }
 
-        // Bold colored identity badge (AK, BK, CK, DK, UK, RK, LK)
         var midIdx = ra.id === "lk_spur" ? Math.min(25, ra.points.length - 1) : Math.floor(ra.points.length / 2);
         var midPt = ra.points[midIdx];
         if (viewBounds.contains([midPt[1], midPt[2]])) {
@@ -309,7 +419,6 @@
           );
         }
 
-        // Green Start Circle ● + Start Code Pill (e.g. AK0+000) at z >= 16
         if (z >= 16) {
           var stPt = ra.points[0];
           if (viewBounds.contains([stPt[1], stPt[2]])) {
@@ -343,7 +452,6 @@
             }
           }
 
-          // Colored End Square ■ + End Code Pill (e.g. AK0+545) at z >= 16
           var enPt = ra.points[ra.points.length - 1];
           if (viewBounds.contains([enPt[1], enPt[2]])) {
             var enSq = L.divIcon({
@@ -377,12 +485,13 @@
       }
     }
 
-    // 3) Mainline pills (NO "K", e.g. 11+750) + Ramps/LK clean haloed numbers (0+050, 0+100)
+    // 4) Mainline pills (clean whole km at z<=14: "K10", "K12"; 50m/200m when zoomed in) + Ramps haloed ticks
     var mainStep = z >= 16 ? 50 : z === 15 ? 200 : z === 14 ? 1000 : 5000;
     var rampStep = z >= 17 ? 50 : z === 16 ? 100 : null;
 
     for (var ai = 0; ai < ALIGNMENTS.length; ai++) {
       var al = ALIGNMENTS[ai];
+      if (al.id === "busega_zk" || al.id === "busega_yk") continue;
       var isMain = al.id === "mainline";
       var isRhs = al.id === "mainline_rhs";
       var isLk = al.id === "lk_spur";
@@ -409,22 +518,21 @@
           if (z >= 14 && !viewBounds.contains([lat, lon])) continue;
           if (isRhs && isEnd) continue;
 
-          // Mainline without K: "11+750", "12+000" (at overview z<=14 keep "10+000" or "K10")
-          var txt = z <= 14 && Math.abs(ch % 1000) < 0.1
-            ? Math.round(ch / 1000) + "+000"
-            : Geo.formatNoPrefix(ch);
+          var txt =
+            z <= 14 && Math.abs(ch % 1000) < 0.1
+              ? "K" + Math.round(ch / 1000)
+              : Geo.formatNoPrefix(ch);
 
           tryPlace(
             lat,
             lon,
-            23,
+            22,
             9,
             '<div class="main-tick-pill">' + txt + "</div>",
             Math.abs(ch % 1000) < 0.1 ? 180 : 120
           );
         }
       } else {
-        // Ramps & LK Spur: crisp white 50 m dot on line + clean haloed "0+050", "0+100" (keeps the 0, drops prefix!)
         var step = isLk ? (z >= 16 ? 50 : z === 15 ? 200 : z === 14 ? 1000 : null) : rampStep;
         if (!step) continue;
 
@@ -437,8 +545,6 @@
           if (!viewBounds.contains([rlat, rlon])) continue;
 
           var is100 = Math.abs(rch % 100) < 0.1;
-
-          // Place crisp white 50 m dot right on the road centerline
           var dotIcon = L.divIcon({
             className: "",
             html: '<div class="tick-dot' + (is100 ? " maj100" : "") + '"></div>',
@@ -447,7 +553,6 @@
           });
           L.marker([rlat, rlon], { icon: dotIcon, interactive: false, zIndexOffset: -400 }).addTo(labelsLayer);
 
-          // Offset text cleanly perpendicular to road segment in screen pixels
           var pPrev = map.latLngToContainerPoint([al.points[Math.max(0, ri - 1)][1], al.points[Math.max(0, ri - 1)][2]]);
           var pNext = map.latLngToContainerPoint([al.points[Math.min(al.points.length - 1, ri + 1)][1], al.points[Math.min(al.points.length - 1, ri + 1)][2]]);
           var dx = pNext.x - pPrev.x;
@@ -456,7 +561,7 @@
           var offX = (-dy / nm) * 18;
           var offY = (dx / nm) * 18;
 
-          var rlbl = Geo.formatNoPrefix(rch); // "0+050", "0+100", "0+200", "1+250"
+          var rlbl = Geo.formatNoPrefix(rch);
           tryPlace(
             rlat,
             rlon,
@@ -472,10 +577,20 @@
     }
   }
 
-  map.on("zoomend moveend", refreshStationLabels);
+  function scheduleRefreshLabels(delayMs) {
+    if (state.labelRefreshTimer) clearTimeout(state.labelRefreshTimer);
+    state.labelRefreshTimer = setTimeout(function () {
+      state.labelRefreshTimer = null;
+      refreshStationLabels();
+    }, delayMs !== undefined ? delayMs : 80);
+  }
+
+  map.on("zoomend moveend", function () {
+    scheduleRefreshLabels(80);
+  });
   refreshStationLabels();
 
-  // --- Map Markers & Heading-Up Auto-Follow ---
+  // --- Map Markers & Respectful Auto-Follow ---
   var gpsMarker = null;
   var gpsAccCircle = null;
   var tapMarker = null;
@@ -486,14 +601,14 @@
     return (prevDeg + alpha * diff + 360) % 360;
   }
 
-  function centerOnLiveFix(lat, lon) {
-    var targetZoom = Math.max(map.getZoom(), 17);
-    // Shift camera 56 screen-px ahead (upward on screen) in exact rotated coordinates
-    // so the blue dot sits ~58% down — safely below the top HUD card with maximum road ahead!
+  function centerOnLiveFix(lat, lon, forceZoomLevel) {
+    var targetZoom = typeof forceZoomLevel === "number" ? forceZoomLevel : map.getZoom();
     var bearingRad = map._bearing || 0;
     var screenShift = L.point(0, -56).rotate(-bearingRad);
     var targetPx = map.project([lat, lon], targetZoom).add(screenShift);
+    isProgrammaticMove = true;
     map.setView(map.unproject(targetPx, targetZoom), targetZoom, { animate: false });
+    isProgrammaticMove = false;
   }
 
   function updateGpsMapMarker(lat, lon, accuracyM, bearingDeg, speedMs) {
@@ -524,7 +639,6 @@
       gpsAccCircle.setRadius(accRadius);
     }
 
-    // Derive reliable travel heading when moving (native bearing or displacement > 7 m)
     var measuredHeading = null;
     if (isFinite(bearingDeg) && bearingDeg >= 0 && isFinite(speedMs) && speedMs >= 1.2) {
       measuredHeading = bearingDeg;
@@ -541,14 +655,20 @@
       state.prevTrackPt = { lat: lat, lon: lon };
     }
 
-    if (state.headingUp && measuredHeading !== null && map.setBearing) {
+    // Only auto-rotate when actively following live GPS so panned/zoomed views never spin!
+    if (state.followGps && state.headingUp && measuredHeading !== null && map.setBearing) {
       state.smoothedHeadingDeg = smoothAngle(state.smoothedHeadingDeg, measuredHeading, 0.35);
-      // Rotate map counter-clockwise by travel heading so direction of travel points straight UP!
       setMapBearingSafe(-state.smoothedHeadingDeg);
     }
 
     if (state.followGps) {
-      centerOnLiveFix(lat, lon);
+      if (!state.hasInitialLock) {
+        state.hasInitialLock = true;
+        centerOnLiveFix(lat, lon, 17);
+      } else {
+        // Respect user's exact zoom level while following!
+        centerOnLiveFix(lat, lon);
+      }
     }
   }
 
@@ -595,7 +715,7 @@
     tapMarker.bindPopup(html, { closeButton: true, offset: [0, -6] }).openPopup();
   });
 
-  // --- Top Banner HUD Rendering (Kept intact with To Entebbe / To Busega) ---
+  // --- Top Banner HUD Rendering ---
   function renderChainageMarkup(formatted, prefixColor) {
     var m = formatted.match(/^([A-Za-z]+)(\d+)\+(\d{3})$/);
     if (!m) return formatted;
@@ -617,6 +737,7 @@
     });
     state.activeAlignmentId = resolved.alignmentId;
     state.lastFix = { lat: lat, lon: lon, accuracyM: accuracyM, bearingDeg: bearingDeg, speedMs: speedMs };
+    state.lastGpsArrivalMs = Date.now();
     state.lastResolved = resolved;
 
     el.retryGpsBtn.classList.add("hidden");
@@ -717,6 +838,16 @@
     updateGpsMapMarker(lat, lon, accuracyM, bearingDeg, speedMs);
   }
 
+  // Stale GPS Watchdog: warn crew if signal freezes for > 15 seconds (e.g., under an underpass)
+  setInterval(function () {
+    if (state.simActive || !state.lastFix || !state.lastGpsArrivalMs) return;
+    if (Date.now() - state.lastGpsArrivalMs > STALE_GPS_MS) {
+      el.gpsPill.classList.remove("good", "poor");
+      el.gpsPill.classList.add("fair");
+      el.gpsStatusText.textContent = "GPS Stale";
+    }
+  }, 5000);
+
   // --- Tap Giant Chainage to Copy Clean Text for WhatsApp ---
   el.chainageReadout.addEventListener("click", function () {
     if (!state.lastResolved) return;
@@ -735,13 +866,21 @@
     }, 1800);
   });
 
-  // --- Offline Native Camera Button & Photo Callbacks ---
+  // --- Offline Native Camera Button (Guards against fake Km0+000 / weak GPS!) ---
   el.cameraBtn.addEventListener("click", function () {
+    if (!state.lastResolved || !state.lastFix) {
+      showPhotoToast("Waiting for GPS lock before stamping photo…", false);
+      return;
+    }
+    if (!state.simActive && isFinite(state.lastFix.accuracyM) && state.lastFix.accuracyM > WEAK_GPS_THRESHOLD_M) {
+      showPhotoToast("Weak GPS (>30 m) — move to open sky before photo.", false);
+      return;
+    }
+    // Chainage + Date & Time only (no bound/direction on photo strip)
     var stamp = Geo.formatPhotoStamp(state.lastResolved);
     if (window.AndroidBridge && window.AndroidBridge.capturePhoto) {
       window.AndroidBridge.capturePhoto(stamp.text, stamp.badge, stamp.color);
     } else {
-      // Friendly preview message when tested outside Android APK
       showPhotoToast("Camera stamp preview: " + stamp.text, false);
     }
   });
@@ -786,7 +925,7 @@
     if (state.followGps && state.lastFix) {
       centerOnLiveFix(state.lastFix.lat, state.lastFix.lon);
     } else {
-      refreshStationLabels();
+      scheduleRefreshLabels(30);
     }
   });
 
@@ -856,12 +995,14 @@
     }
   });
 
+  // Follow button: 1st tap re-centers at YOUR current zoom; tapping again while already following zooms to z17
   el.followBtn.addEventListener("click", function () {
+    var wasFollowing = state.followGps;
     state.followGps = true;
     el.followBtn.classList.add("active");
-    if (state.autoResumeTimer) clearTimeout(state.autoResumeTimer);
     if (state.lastFix) {
-      centerOnLiveFix(state.lastFix.lat, state.lastFix.lon);
+      var desiredZoom = wasFollowing ? 17 : map.getZoom();
+      centerOnLiveFix(state.lastFix.lat, state.lastFix.lon, desiredZoom);
     } else if (window.AndroidBridge) {
       window.AndroidBridge.requestGpsPermission();
     }
@@ -869,6 +1010,7 @@
 
   el.setupBtn.addEventListener("click", function () {
     el.simDrawer.classList.add("hidden");
+    document.body.classList.remove("sim-open");
     el.setupSheet.classList.toggle("hidden");
   });
   el.closeSetupBtn.addEventListener("click", function () {
@@ -880,21 +1022,78 @@
       btn.addEventListener("click", function () {
         var target = INTERCHANGE_VIEWS[btn.getAttribute("data-jump")];
         if (!target) return;
-        state.followGps = false;
-        el.followBtn.classList.remove("active");
+        pauseFollow();
+        setNorthUpManual();
         el.setupSheet.classList.add("hidden");
-        setMapBearingSafe(0);
+        isProgrammaticMove = true;
         map.setView([target.lat, target.lon], target.zoom, { animate: false });
+        isProgrammaticMove = false;
       });
     })(el.jumpBtns[ji]);
   }
 
+  // Populate Structures Jump Select (18 Overbridges + 18 Underpasses)
+  if (el.structJumpSelect && STRUCTURES.length > 0) {
+    var obGroup = document.createElement("optgroup");
+    obGroup.label = "Overbridges (18)";
+    var upGroup = document.createElement("optgroup");
+    upGroup.label = "Underpasses (18)";
+    for (var sIdx = 0; sIdx < STRUCTURES.length; sIdx++) {
+      var stItem = STRUCTURES[sIdx];
+      var sOpt = document.createElement("option");
+      sOpt.value = stItem.id;
+      sOpt.textContent = stItem.label + " — " + stItem.title;
+      if (stItem.kind === "overbridge") obGroup.appendChild(sOpt);
+      else upGroup.appendChild(sOpt);
+    }
+    el.structJumpSelect.appendChild(obGroup);
+    el.structJumpSelect.appendChild(upGroup);
+
+    el.structJumpSelect.addEventListener("change", function () {
+      var chosenId = el.structJumpSelect.value;
+      if (!chosenId) return;
+      var found = null;
+      for (var k = 0; k < STRUCTURES.length; k++) {
+        if (STRUCTURES[k].id === chosenId) {
+          found = STRUCTURES[k];
+          break;
+        }
+      }
+      el.structJumpSelect.value = "";
+      if (!found) return;
+      if (!state.showStructures) {
+        state.showStructures = true;
+        el.toggleStructsBtn.textContent = "Structures: ON";
+        el.toggleStructsBtn.classList.add("primary");
+      }
+      pauseFollow();
+      setNorthUpManual();
+      el.setupSheet.classList.add("hidden");
+      isProgrammaticMove = true;
+      map.setView([found.lat, found.lon], 18, { animate: false });
+      isProgrammaticMove = false;
+      refreshStationLabels();
+      openStructurePopup(found);
+    });
+  }
+
+  if (el.toggleStructsBtn) {
+    el.toggleStructsBtn.addEventListener("click", function () {
+      state.showStructures = !state.showStructures;
+      el.toggleStructsBtn.textContent = state.showStructures ? "Structures: ON" : "Structures: OFF";
+      if (state.showStructures) el.toggleStructsBtn.classList.add("primary");
+      else el.toggleStructsBtn.classList.remove("primary");
+      refreshStationLabels();
+    });
+  }
+
   el.fitBtn.addEventListener("click", function () {
-    state.followGps = false;
-    el.followBtn.classList.remove("active");
+    pauseFollow();
+    setNorthUpManual();
     el.setupSheet.classList.add("hidden");
-    setMapBearingSafe(0);
+    isProgrammaticMove = true;
     map.fitBounds(corridorBounds, { paddingTopLeft: [20, 140], paddingBottomRight: [20, 60] });
+    isProgrammaticMove = false;
   });
 
   // --- Desk Test Simulator (tucked inside ⚙) ---
@@ -926,11 +1125,13 @@
   function enterSim() {
     state.simActive = true;
     state.followGps = true;
+    state.hasInitialLock = false;
     state.manualBridgeLockId = null;
     el.followBtn.classList.add("active");
     el.setupSheet.classList.add("hidden");
     el.simBanner.classList.remove("hidden");
     el.simDrawer.classList.remove("hidden");
+    document.body.classList.add("sim-open");
     emitSim(0);
   }
 
@@ -939,6 +1140,7 @@
     stopSimDrive();
     el.simBanner.classList.add("hidden");
     el.simDrawer.classList.add("hidden");
+    document.body.classList.remove("sim-open");
     if (window.AndroidBridge) window.AndroidBridge.requestGpsPermission();
   }
 
@@ -985,7 +1187,7 @@
       state.simCh += align.kind === "spine" ? 25 : 10;
       if (state.simCh > align.maxCh) state.simCh = align.minCh;
       el.simChSlider.value = String(state.simCh);
-      emitSim(14); // drives with live Heading-Up map rotation!
+      emitSim(14);
     }, 350);
   });
 })();

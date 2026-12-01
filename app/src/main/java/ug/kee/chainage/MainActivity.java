@@ -14,10 +14,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Rect;
-import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.location.Location;
 import android.location.LocationListener;
@@ -79,6 +79,9 @@ public class MainActivity extends Activity implements LocationListener {
     private String pendingAccentHex = "#F59E0B";
     private Uri lastSavedPhotoUri = null;
     private String lastSavedMime = "image/jpeg";
+    private String queuedPhotoSavedStamp = null;
+    private String queuedPhotoSavedFile = null;
+    private String queuedPhotoError = null;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -93,6 +96,12 @@ public class MainActivity extends Activity implements LocationListener {
             pendingStampText = savedInstanceState.getString("pendingStampText", "Km0+000");
             pendingCodeBadge = savedInstanceState.getString("pendingCodeBadge", "");
             pendingAccentHex = savedInstanceState.getString("pendingAccentHex", "#F59E0B");
+            lastGpsUtcTimeMs = savedInstanceState.getLong("lastGpsUtcTimeMs", 0L);
+            lastGpsFixElapsedMs = savedInstanceState.getLong("lastGpsFixElapsedMs", 0L);
+            String savedUriStr = savedInstanceState.getString("lastSavedPhotoUri");
+            if (savedUriStr != null && !savedUriStr.isEmpty()) {
+                lastSavedPhotoUri = Uri.parse(savedUriStr);
+            }
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -134,6 +143,17 @@ public class MainActivity extends Activity implements LocationListener {
                 if (pendingLocation != null) {
                     pushLocationToJs(pendingLocation);
                 }
+                if (queuedPhotoSavedStamp != null) {
+                    String st = queuedPhotoSavedStamp;
+                    String fn = queuedPhotoSavedFile != null ? queuedPhotoSavedFile : "";
+                    queuedPhotoSavedStamp = null;
+                    queuedPhotoSavedFile = null;
+                    notifyPhotoSaved(st, fn);
+                } else if (queuedPhotoError != null) {
+                    String err = queuedPhotoError;
+                    queuedPhotoError = null;
+                    notifyPhotoError(err);
+                }
                 checkAndStartLocation();
             }
         });
@@ -151,6 +171,11 @@ public class MainActivity extends Activity implements LocationListener {
         outState.putString("pendingStampText", pendingStampText);
         outState.putString("pendingCodeBadge", pendingCodeBadge);
         outState.putString("pendingAccentHex", pendingAccentHex);
+        outState.putLong("lastGpsUtcTimeMs", lastGpsUtcTimeMs);
+        outState.putLong("lastGpsFixElapsedMs", lastGpsFixElapsedMs);
+        if (lastSavedPhotoUri != null) {
+            outState.putString("lastSavedPhotoUri", lastSavedPhotoUri.toString());
+        }
     }
 
     @Override
@@ -493,6 +518,7 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void drawWatermarkOnBitmap(Bitmap bmp, String chainageLine, String codeBadge, String accentHex, long timestampMs) {
+        // Option 4: Subtle Bottom Edge Strip (~4% visual footprint, zero box/border, chainage + date/time only)
         int w = bmp.getWidth();
         int h = bmp.getHeight();
         int minSide = Math.min(w, h);
@@ -505,101 +531,76 @@ public class MainActivity extends Activity implements LocationListener {
             }
         } catch (Exception ignored) {}
 
-        float barH = Math.max(96f, minSide * 0.145f);
-        float marginX = Math.max(18f, w * 0.032f);
-        float marginBottom = Math.max(18f, h * 0.026f);
-        float barTop = h - marginBottom - barH;
-        float barBot = h - marginBottom;
-        float radius = barH * 0.16f;
+        // 1. Soft bottom-edge feather gradient (transparent -> 62% black)
+        float gradH = Math.max(58f, minSide * 0.085f);
+        Paint gradPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        gradPaint.setShader(new LinearGradient(
+                0f, h - gradH, 0f, h,
+                Color.argb(0, 0, 0, 0),
+                Color.argb(158, 0, 0, 0),
+                Shader.TileMode.CLAMP
+        ));
+        canvas.drawRect(0f, h - gradH, w, h, gradPaint);
 
-        // Translucent dark rounded background card
-        Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bgPaint.setColor(Color.argb(218, 11, 18, 32));
-        bgPaint.setStyle(Paint.Style.FILL);
-        RectF cardRect = new RectF(marginX, barTop, w - marginX, barBot);
-        canvas.drawRoundRect(cardRect, radius, radius, bgPaint);
+        // 2. Compute responsive single-line typography (auto-scales if portrait photo is narrow)
+        float padX = Math.max(20f, w * 0.028f);
+        float padBottom = Math.max(16f, minSide * 0.022f);
+        float chSize = Math.max(22f, minSide * 0.032f);
+        float dtSize = Math.max(18f, minSide * 0.025f);
+        float dotR = Math.max(5f, chSize * 0.24f);
+        float dotGap = dotR * 1.8f;
 
-        // Colored outer border
-        Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        borderPaint.setColor(accentColor);
-        borderPaint.setAlpha(235);
-        borderPaint.setStyle(Paint.Style.STROKE);
-        borderPaint.setStrokeWidth(Math.max(2.5f, barH * 0.028f));
-        canvas.drawRoundRect(cardRect, radius, radius, borderPaint);
+        String leftText = (chainageLine != null && !chainageLine.isEmpty()) ? chainageLine : "Km0+000";
+        String dateTime = new SimpleDateFormat("dd MMM yyyy  hh:mm a", Locale.US).format(new Date(timestampMs));
 
-        // Colored left accent stripe
-        Paint stripePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        stripePaint.setColor(accentColor);
-        stripePaint.setStyle(Paint.Style.FILL);
-        float stripeLeft = marginX + barH * 0.13f;
-        float stripeW = Math.max(7f, barH * 0.085f);
-        RectF stripeRect = new RectF(stripeLeft, barTop + barH * 0.14f, stripeLeft + stripeW, barBot - barH * 0.14f);
-        canvas.drawRoundRect(stripeRect, stripeW * 0.5f, stripeW * 0.5f, stripePaint);
-
-        float textLeft = stripeLeft + stripeW + barH * 0.16f;
-        float maxTextWidth = (w - marginX - barH * 0.14f) - textLeft;
-
-        // Optional ramp code badge (e.g. AK, BK, UK, LK)
-        float chStartX = textLeft;
-        float topLineCenterY = barTop + barH * 0.37f;
-        if (codeBadge != null && !codeBadge.isEmpty()) {
-            Paint badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            badgeTextPaint.setColor(Color.WHITE);
-            badgeTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-            badgeTextPaint.setTextSize(barH * 0.28f);
-            Rect bBounds = new Rect();
-            badgeTextPaint.getTextBounds(codeBadge, 0, codeBadge.length(), bBounds);
-            float padH = barH * 0.11f;
-            float padV = barH * 0.07f;
-            float bw = bBounds.width() + padH * 2f;
-            float bh = bBounds.height() + padV * 2f;
-            RectF bRect = new RectF(chStartX, topLineCenterY - bh * 0.5f, chStartX + bw, topLineCenterY + bh * 0.5f);
-
-            Paint bFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-            bFill.setColor(accentColor);
-            canvas.drawRoundRect(bRect, bh * 0.24f, bh * 0.24f, bFill);
-
-            Paint bStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-            bStroke.setColor(Color.WHITE);
-            bStroke.setStyle(Paint.Style.STROKE);
-            bStroke.setStrokeWidth(Math.max(1.8f, barH * 0.018f));
-            canvas.drawRoundRect(bRect, bh * 0.24f, bh * 0.24f, bStroke);
-
-            Paint.FontMetrics fm = badgeTextPaint.getFontMetrics();
-            float by = topLineCenterY - (fm.ascent + fm.descent) * 0.5f;
-            canvas.drawText(codeBadge, chStartX + padH, by, badgeTextPaint);
-            chStartX += bw + barH * 0.13f;
-        }
-
-        // Main Chainage line (auto-fits width cleanly)
         Paint chPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         chPaint.setColor(Color.WHITE);
         chPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        float chSize = barH * 0.42f;
         chPaint.setTextSize(chSize);
-        float availChW = (w - marginX - barH * 0.14f) - chStartX;
-        float measuredChW = chPaint.measureText(chainageLine);
-        if (measuredChW > availChW && availChW > 40f) {
-            chPaint.setTextSize(chSize * (availChW / measuredChW));
-        }
-        Paint.FontMetrics chFm = chPaint.getFontMetrics();
-        float chY = topLineCenterY - (chFm.ascent + chFm.descent) * 0.5f;
-        canvas.drawText(chainageLine, chStartX, chY, chPaint);
+        chPaint.setShadowLayer(Math.max(3f, chSize * 0.14f), 0f, Math.max(1.5f, chSize * 0.06f), Color.argb(215, 0, 0, 0));
 
-        // Date & Time line (NO coordinates)
-        String dateTime = new SimpleDateFormat("dd MMM yyyy  \u2022  hh:mm a", Locale.US).format(new Date(timestampMs));
         Paint dtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        dtPaint.setColor(Color.rgb(203, 213, 225));
+        dtPaint.setColor(Color.argb(235, 241, 245, 249));
         dtPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        float dtSize = barH * 0.24f;
         dtPaint.setTextSize(dtSize);
-        if (dtPaint.measureText(dateTime) > maxTextWidth && maxTextWidth > 40f) {
-            dtPaint.setTextSize(dtSize * (maxTextWidth / dtPaint.measureText(dateTime)));
+        dtPaint.setTextAlign(Paint.Align.RIGHT);
+        dtPaint.setShadowLayer(Math.max(2.5f, dtSize * 0.14f), 0f, Math.max(1.2f, dtSize * 0.06f), Color.argb(215, 0, 0, 0));
+
+        float gapBetween = Math.max(20f, w * 0.03f);
+        float totalNeeded = (dotR * 2f + dotGap) + chPaint.measureText(leftText) + gapBetween + dtPaint.measureText(dateTime);
+        float availW = w - padX * 2f;
+        if (totalNeeded > availW && availW > 80f) {
+            float shrink = availW / totalNeeded;
+            chSize *= shrink;
+            dtSize *= shrink;
+            dotR *= shrink;
+            dotGap *= shrink;
+            chPaint.setTextSize(chSize);
+            dtPaint.setTextSize(dtSize);
         }
-        float botLineCenterY = barTop + barH * 0.75f;
-        Paint.FontMetrics dtFm = dtPaint.getFontMetrics();
-        float dtY = botLineCenterY - (dtFm.ascent + dtFm.descent) * 0.5f;
-        canvas.drawText(dateTime, textLeft, dtY, dtPaint);
+
+        // Align baseline cleanly along the bottom edge
+        Paint.FontMetrics chFm = chPaint.getFontMetrics();
+        float baselineY = h - padBottom - chFm.descent;
+        float visualCenterY = baselineY + (chFm.ascent + chFm.descent) * 0.5f;
+
+        // 3. Left side: subtle road-color dot + crisp chainage
+        float dotCx = padX + dotR;
+        Paint dotFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        dotFill.setColor(accentColor);
+        dotFill.setStyle(Paint.Style.FILL);
+        canvas.drawCircle(dotCx, visualCenterY, dotR, dotFill);
+
+        Paint dotRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+        dotRing.setColor(Color.argb(220, 255, 255, 255));
+        dotRing.setStyle(Paint.Style.STROKE);
+        dotRing.setStrokeWidth(Math.max(1.4f, dotR * 0.22f));
+        canvas.drawCircle(dotCx, visualCenterY, dotR, dotRing);
+
+        canvas.drawText(leftText, dotCx + dotR + dotGap * 0.65f, baselineY, chPaint);
+
+        // 4. Right side: subtle date & time
+        canvas.drawText(dateTime, w - padX, baselineY, dtPaint);
     }
 
     private Uri saveBitmapToGallery(Bitmap bmp, String fileName) {
@@ -641,21 +642,30 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void notifyPhotoSaved(final String stampText, final String fileName) {
-        final String js = "window.onPhotoSaved && window.onPhotoSaved('" + escapeJs(stampText) + "', '" + escapeJs(fileName) + "');";
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (webView != null) webView.evaluateJavascript(js, null);
+                if (!pageReady || webView == null) {
+                    queuedPhotoSavedStamp = stampText;
+                    queuedPhotoSavedFile = fileName;
+                    return;
+                }
+                final String js = "window.onPhotoSaved && window.onPhotoSaved('" + escapeJs(stampText) + "', '" + escapeJs(fileName) + "');";
+                webView.evaluateJavascript(js, null);
             }
         });
     }
 
     private void notifyPhotoError(final String msg) {
-        final String js = "window.onPhotoError && window.onPhotoError('" + escapeJs(msg) + "');";
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (webView != null) webView.evaluateJavascript(js, null);
+                if (!pageReady || webView == null) {
+                    queuedPhotoError = msg;
+                    return;
+                }
+                final String js = "window.onPhotoError && window.onPhotoError('" + escapeJs(msg) + "');";
+                webView.evaluateJavascript(js, null);
             }
         });
     }
@@ -699,8 +709,11 @@ public class MainActivity extends Activity implements LocationListener {
                         Intent share = new Intent(Intent.ACTION_SEND);
                         share.setType(lastSavedMime);
                         share.putExtra(Intent.EXTRA_STREAM, lastSavedPhotoUri);
+                        share.setClipData(ClipData.newRawUri("", lastSavedPhotoUri));
                         share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        startActivity(Intent.createChooser(share, "Share Site Photo"));
+                        Intent chooser = Intent.createChooser(share, "Share Site Photo");
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(chooser);
                     } catch (Exception ignored) {}
                 }
             });
