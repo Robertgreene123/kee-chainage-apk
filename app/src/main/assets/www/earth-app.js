@@ -39,7 +39,12 @@
     simOffset: 0,
     copyTimer: null,
     photoToastTimer: null,
-    labelRefreshTimer: null
+    labelRefreshTimer: null,
+    geoWatchId: null,
+    pendingPwaStamp: null,
+    lastPwaPhotoFile: null,
+    lastPwaPhotoUrl: null,
+    lastPwaPhotoName: null
   };
 
   var el = {
@@ -80,7 +85,17 @@
     simOffSlider: document.getElementById("simOffSlider"),
     simDriveBtn: document.getElementById("simDriveBtn"),
     simOffRoadBtn: document.getElementById("simOffRoadBtn"),
-    simCloseBtn: document.getElementById("simCloseBtn")
+    simCloseBtn: document.getElementById("simCloseBtn"),
+    pwaCameraInput: document.getElementById("pwaCameraInput"),
+    offlineCacheBar: document.getElementById("offlineCacheBar"),
+    offlineCacheText: document.getElementById("offlineCacheText"),
+    offlineCachePct: document.getElementById("offlineCachePct"),
+    offlineCacheFill: document.getElementById("offlineCacheFill"),
+    iosInstallHint: document.getElementById("iosInstallHint"),
+    dismissIosHintBtn: document.getElementById("dismissIosHintBtn"),
+    pwaOfflineBlock: document.getElementById("pwaOfflineBlock"),
+    pwaOfflineStatus: document.getElementById("pwaOfflineStatus"),
+    syncOfflineBtn: document.getElementById("syncOfflineBtn")
   };
 
   function getAlignment(id) {
@@ -866,7 +881,159 @@
     }, 1800);
   });
 
-  // --- Offline Native Camera Button (Guards against fake Km0+000 / weak GPS!) ---
+  // --- Offline Camera Button (Android Native Bridge OR iPhone/PWA Canvas Stamper) ---
+  function formatPwaDateTime(d) {
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    var dd = String(d.getDate());
+    if (dd.length < 2) dd = "0" + dd;
+    var hr = d.getHours();
+    var ampm = hr >= 12 ? "PM" : "AM";
+    hr = hr % 12;
+    if (hr === 0) hr = 12;
+    var hh = hr < 10 ? "0" + hr : String(hr);
+    var mm = d.getMinutes() < 10 ? "0" + d.getMinutes() : String(d.getMinutes());
+    return dd + " " + months[d.getMonth()] + " " + d.getFullYear() + "  " + hh + ":" + mm + " " + ampm;
+  }
+
+  function formatPwaFileStamp(d) {
+    function p2(n) { return n < 10 ? "0" + n : String(n); }
+    return (
+      d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + "_" +
+      p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds())
+    );
+  }
+
+  function stampPwaPhoto(file, stamp) {
+    var objUrl = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var maxDim = 2048;
+        var w = img.naturalWidth || img.width;
+        var h = img.naturalHeight || img.height;
+        var scale = Math.max(w, h) > maxDim ? maxDim / Math.max(w, h) : 1;
+        var cw = Math.max(1, Math.round(w * scale));
+        var ch = Math.max(1, Math.round(h * scale));
+
+        var canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        var ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, cw, ch);
+
+        // Option 4: Subtle Bottom Edge Strip (Chainage + Date & Time only)
+        var minSide = Math.min(cw, ch);
+        var gradH = Math.max(58, minSide * 0.085);
+        var grad = ctx.createLinearGradient(0, ch - gradH, 0, ch);
+        grad.addColorStop(0, "rgba(0,0,0,0)");
+        grad.addColorStop(1, "rgba(0,0,0,0.62)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, ch - gradH, cw, gradH);
+
+        var now = new Date();
+        var padX = Math.max(20, cw * 0.028);
+        var padBot = Math.max(16, minSide * 0.022);
+        var chSize = Math.max(22, minSide * 0.032);
+        var dtSize = Math.max(18, minSide * 0.025);
+        var dotR = Math.max(5, chSize * 0.24);
+        var dotGap = dotR * 1.8;
+
+        var leftTxt = (stamp && stamp.text) ? stamp.text : "Km0+000";
+        var rightTxt = formatPwaDateTime(now);
+        var accent = (stamp && stamp.color) ? stamp.color : "#F59E0B";
+
+        ctx.font = "700 " + Math.round(chSize) + "px ui-monospace, SFMono-Regular, Menlo, monospace";
+        var leftW = ctx.measureText(leftTxt).width;
+        ctx.font = "700 " + Math.round(dtSize) + "px -apple-system, BlinkMacSystemFont, sans-serif";
+        var rightW = ctx.measureText(rightTxt).width;
+
+        var gapBetween = Math.max(20, cw * 0.03);
+        var totalNeed = (dotR * 2 + dotGap) + leftW + gapBetween + rightW;
+        var availW = cw - padX * 2;
+        if (totalNeed > availW && availW > 80) {
+          var shrink = availW / totalNeed;
+          chSize *= shrink;
+          dtSize *= shrink;
+          dotR *= shrink;
+          dotGap *= shrink;
+        }
+
+        var baselineY = ch - padBot;
+        var dotCy = baselineY - chSize * 0.36;
+        var dotCx = padX + dotR;
+
+        // Road-color dot with crisp white ring
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(dotCx, dotCy, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = accent;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.88)";
+        ctx.lineWidth = Math.max(1.4, dotR * 0.22);
+        ctx.stroke();
+
+        // Left: Chainage only
+        ctx.shadowColor = "rgba(0,0,0,0.85)";
+        ctx.shadowBlur = Math.max(3, chSize * 0.14);
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = Math.max(1.5, chSize * 0.06);
+        ctx.textBaseline = "alphabetic";
+        ctx.textAlign = "left";
+        ctx.font = "700 " + Math.round(chSize) + "px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillText(leftTxt, dotCx + dotR + dotGap * 0.65, baselineY);
+
+        // Right: Date & Time
+        ctx.textAlign = "right";
+        ctx.font = "700 " + Math.round(dtSize) + "px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = "rgba(241,245,249,0.92)";
+        ctx.fillText(rightTxt, cw - padX, baselineY);
+        ctx.restore();
+
+        canvas.toBlob(
+          function (blob) {
+            URL.revokeObjectURL(objUrl);
+            if (!blob) {
+              showPhotoToast("Could not process photo.", false);
+              return;
+            }
+            if (state.lastPwaPhotoUrl) URL.revokeObjectURL(state.lastPwaPhotoUrl);
+            var safeTag = leftTxt.replace(/[^A-Za-z0-9+_-]+/g, "_");
+            var fname = "KEE_" + safeTag + "_" + formatPwaFileStamp(now) + ".jpg";
+            state.lastPwaPhotoName = fname;
+            state.lastPwaPhotoUrl = URL.createObjectURL(blob);
+            try {
+              state.lastPwaPhotoFile = new File([blob], fname, { type: "image/jpeg" });
+            } catch (_) {
+              state.lastPwaPhotoFile = null;
+            }
+            showPhotoToast("Ready: " + leftTxt + " — tap Share to Save / WhatsApp", true);
+          },
+          "image/jpeg",
+          0.92
+        );
+      } catch (err) {
+        URL.revokeObjectURL(objUrl);
+        showPhotoToast("Photo stamp failed: " + (err && err.message ? err.message : "error"), false);
+      }
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(objUrl);
+      showPhotoToast("Could not load captured photo.", false);
+    };
+    img.src = objUrl;
+  }
+
+  if (el.pwaCameraInput) {
+    el.pwaCameraInput.addEventListener("change", function () {
+      var f = el.pwaCameraInput.files && el.pwaCameraInput.files[0];
+      el.pwaCameraInput.value = "";
+      if (!f) return;
+      showPhotoToast("Stamping photo…", false);
+      stampPwaPhoto(f, state.pendingPwaStamp);
+    });
+  }
+
   el.cameraBtn.addEventListener("click", function () {
     if (!state.lastResolved || !state.lastFix) {
       showPhotoToast("Waiting for GPS lock before stamping photo…", false);
@@ -880,6 +1047,9 @@
     var stamp = Geo.formatPhotoStamp(state.lastResolved);
     if (window.AndroidBridge && window.AndroidBridge.capturePhoto) {
       window.AndroidBridge.capturePhoto(stamp.text, stamp.badge, stamp.color);
+    } else if (el.pwaCameraInput) {
+      state.pendingPwaStamp = stamp;
+      el.pwaCameraInput.click();
     } else {
       showPhotoToast("Camera stamp preview: " + stamp.text, false);
     }
@@ -893,7 +1063,7 @@
     if (state.photoToastTimer) clearTimeout(state.photoToastTimer);
     state.photoToastTimer = setTimeout(function () {
       el.photoToast.classList.add("hidden");
-    }, 7000);
+    }, 10000);
   }
 
   window.onPhotoSaved = function (stampText) {
@@ -907,6 +1077,22 @@
   el.sharePhotoBtn.addEventListener("click", function () {
     if (window.AndroidBridge && window.AndroidBridge.shareLastPhoto) {
       window.AndroidBridge.shareLastPhoto();
+      return;
+    }
+    if (state.lastPwaPhotoFile && navigator.share && (!navigator.canShare || navigator.canShare({ files: [state.lastPwaPhotoFile] }))) {
+      navigator
+        .share({
+          files: [state.lastPwaPhotoFile],
+          title: state.pendingPwaStamp ? state.pendingPwaStamp.text : "KEE Site Photo"
+        })
+        .catch(function () {});
+    } else if (state.lastPwaPhotoUrl) {
+      var a = document.createElement("a");
+      a.href = state.lastPwaPhotoUrl;
+      a.download = state.lastPwaPhotoName || "KEE_Photo.jpg";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
     }
   });
 
@@ -959,8 +1145,14 @@
     }
   };
 
-  if (!window.AndroidBridge && navigator.geolocation) {
-    navigator.geolocation.watchPosition(
+  function startBrowserGeolocation() {
+    if (window.AndroidBridge || !navigator.geolocation) return;
+    if (state.geoWatchId !== null) {
+      try { navigator.geolocation.clearWatch(state.geoWatchId); } catch (_) {}
+      state.geoWatchId = null;
+    }
+    window.onNativeGpsStatus("searching", "Finding GPS satellites…");
+    state.geoWatchId = navigator.geolocation.watchPosition(
       function (pos) {
         if (!state.simActive) {
           handlePositionUpdate(
@@ -972,9 +1164,23 @@
           );
         }
       },
-      function () {},
+      function (err) {
+        if (state.simActive) return;
+        if (err && err.code === 1) {
+          window.onNativeGpsStatus(
+            "denied",
+            "Location blocked — allow Location for Safari in iPhone Settings → Privacy → Location Services."
+          );
+        } else if (err && err.code === 2) {
+          window.onNativeGpsStatus("gps_off", "GPS signal unavailable — step outside with Location ON.");
+        }
+      },
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
     );
+  }
+
+  if (!window.AndroidBridge && navigator.geolocation) {
+    startBrowserGeolocation();
   }
 
   // --- UI Event Wiring ---
@@ -992,6 +1198,8 @@
     if (window.AndroidBridge) {
       if (state.lastStatusCode === "gps_off") window.AndroidBridge.openLocationSettings();
       else window.AndroidBridge.requestGpsPermission();
+    } else {
+      startBrowserGeolocation();
     }
   });
 
@@ -1005,6 +1213,8 @@
       centerOnLiveFix(state.lastFix.lat, state.lastFix.lon, desiredZoom);
     } else if (window.AndroidBridge) {
       window.AndroidBridge.requestGpsPermission();
+    } else {
+      startBrowserGeolocation();
     }
   });
 
@@ -1190,4 +1400,98 @@
       emitSim(14);
     }, 350);
   });
+
+  // --- iPhone / Web Offline PWA Setup (Skipped inside Android APK) ---
+  if (!window.AndroidBridge) {
+    // 1. One-time dismissible iOS Safari "Add to Home Screen" tip
+    var isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    var isStandalone = Boolean(window.navigator.standalone) || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+    var hintDismissed = false;
+    try { hintDismissed = localStorage.getItem("kee_ios_hint_dismissed") === "1"; } catch (_) {}
+    if (isIos && !isStandalone && !hintDismissed && el.iosInstallHint) {
+      el.iosInstallHint.classList.remove("hidden");
+    }
+    if (el.dismissIosHintBtn) {
+      el.dismissIosHintBtn.addEventListener("click", function () {
+        el.iosInstallHint.classList.add("hidden");
+        try { localStorage.setItem("kee_ios_hint_dismissed", "1"); } catch (_) {}
+      });
+    }
+
+    // 2. Service Worker registration & 672-tile offline pre-caching
+    if ("serviceWorker" in navigator) {
+      if (el.pwaOfflineBlock) el.pwaOfflineBlock.classList.remove("hidden");
+      var swHideTimer = null;
+
+      function updateOfflineProgress(cached, total, ready) {
+        var pct = total > 0 ? Math.min(100, Math.round((cached / total) * 100)) : 0;
+        if (el.pwaOfflineStatus) {
+          el.pwaOfflineStatus.textContent = ready
+            ? "Offline Ready (" + cached + "/" + total + ")"
+            : cached + " / " + total + " tiles (" + pct + "%)";
+        }
+        if (el.syncOfflineBtn) {
+          el.syncOfflineBtn.textContent = ready ? "Offline Map Ready ✓ (Re-Check)" : "Download Missing Tiles (" + (total - cached) + ")";
+        }
+        if (!el.offlineCacheBar) return;
+        el.offlineCacheFill.style.width = pct + "%";
+        el.offlineCachePct.textContent = pct + "%";
+        if (ready) {
+          el.offlineCacheBar.classList.add("ready");
+          el.offlineCacheText.textContent = "Offline map ready (" + cached + " tiles saved)";
+          if (swHideTimer) clearTimeout(swHideTimer);
+          swHideTimer = setTimeout(function () {
+            el.offlineCacheBar.classList.add("hidden");
+          }, 3000);
+        } else {
+          el.offlineCacheBar.classList.remove("hidden", "ready");
+          el.offlineCacheText.textContent = "Saving offline map (" + cached + "/" + total + ")…";
+        }
+      }
+
+      navigator.serviceWorker.addEventListener("message", function (ev) {
+        var d = ev.data || {};
+        if (d.type === "TILE_CACHE_PROGRESS") {
+          updateOfflineProgress(d.cached, d.total, false);
+        } else if (d.type === "TILE_CACHE_STATUS") {
+          if (d.ready) {
+            updateOfflineProgress(d.cached, d.total, true);
+          } else if (navigator.onLine) {
+            sendSwMessage({ type: "CACHE_ALL_TILES" });
+          } else {
+            updateOfflineProgress(d.cached, d.total, false);
+          }
+        }
+      });
+
+      function sendSwMessage(msg) {
+        if (navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage(msg);
+        } else {
+          navigator.serviceWorker.ready.then(function (reg) {
+            if (reg.active) reg.active.postMessage(msg);
+          });
+        }
+      }
+
+      navigator.serviceWorker
+        .register("./sw.js")
+        .then(function () {
+          return navigator.serviceWorker.ready;
+        })
+        .then(function () {
+          sendSwMessage({ type: "CHECK_TILE_CACHE" });
+        })
+        .catch(function () {
+          if (el.pwaOfflineStatus) el.pwaOfflineStatus.textContent = "Requires HTTPS";
+        });
+
+      if (el.syncOfflineBtn) {
+        el.syncOfflineBtn.addEventListener("click", function () {
+          if (el.offlineCacheBar) el.offlineCacheBar.classList.remove("hidden");
+          sendSwMessage({ type: "CACHE_ALL_TILES" });
+        });
+      }
+    }
+  }
 })();

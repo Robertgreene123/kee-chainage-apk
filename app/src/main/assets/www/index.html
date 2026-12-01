@@ -2,8 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="KEE Chainage">
+  <meta name="theme-color" content="#0B1220">
   <title>KEE Chainage</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
   <link rel="stylesheet" href="./vendor/leaflet.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -47,7 +53,22 @@
 
       <button type="button" id="retryGpsBtn" class="retry-gps-btn hidden">Allow / Turn On GPS</button>
     </section>
+
+    <div id="offlineCacheBar" class="offline-bar hidden" role="status">
+      <div class="offline-bar-row">
+        <span id="offlineCacheText">Saving offline map…</span>
+        <span id="offlineCachePct">0%</span>
+      </div>
+      <div class="offline-track"><div id="offlineCacheFill" class="offline-fill"></div></div>
+    </div>
+
+    <div id="iosInstallHint" class="ios-hint hidden" role="note">
+      <span>iPhone tip: Tap <b>Share (↑)</b> → <b>Add to Home Screen</b> for full-screen offline use.</span>
+      <button type="button" id="dismissIosHintBtn" aria-label="Dismiss tip">✕</button>
+    </div>
   </header>
+
+  <input id="pwaCameraInput" type="file" accept="image/*" capture="environment" class="hidden">
 
   <!-- Right-Side 3 Crisp Action Buttons: Compass/Heading-Up, Offline Camera, Follow/Center -->
   <aside class="fab-stack" aria-label="Map and camera actions">
@@ -113,6 +134,14 @@
           <button type="button" id="fitBtn" class="pill-btn">Full Road</button>
           <button type="button" id="toggleSimBtn" class="pill-btn">Desk Test</button>
         </div>
+      </div>
+
+      <div id="pwaOfflineBlock" class="sheet-block hidden">
+        <div class="sheet-header" style="margin-bottom:6px;">
+          <span class="sheet-label" style="margin:0;">iPhone Offline Map</span>
+          <span id="pwaOfflineStatus" class="sheet-sub">Checking…</span>
+        </div>
+        <button type="button" id="syncOfflineBtn" class="pill-btn" style="width:100%;margin:0;">Download All 672 Offline Tiles</button>
       </div>
     </section>
 
